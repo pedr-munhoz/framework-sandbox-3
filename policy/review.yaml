@@ -1,0 +1,86 @@
+# AI review policy — a framework policy file (principle 3).
+# Changed only by PR; every change faces the framework-change review.
+version: 1
+
+# Exact, versioned model ID. Never an alias that can move ("latest", "-latest", undated family names).
+# Changing this value is a framework-change PR that must include calibration results
+# for the current and the candidate model (see calibration/README.md).
+model: claude-sonnet-5-6
+
+# How the model is called.
+#   claude-cli  Claude Code, signed in with a Claude subscription (CI secret CLAUDE_CODE_OAUTH_TOKEN)
+#   api         the Messages API, billed to an API key (CI secret ANTHROPIC_API_KEY)
+transport: claude-cli
+claude_cli:
+  # Both change how a review behaves, so a change here is compared on the calibration set like a model change.
+  version: "2.1.332"      # exact version; the harness installs it when it is not already there
+  effort: medium          # low | medium | high | xhigh | max
+
+parameters:
+  max_output_tokens: 8000
+  # temperature: only the api transport can set it
+
+prompts:
+  spec:
+    file: prompts/spec-review.md
+    version: 2
+    applies_to: ["specs/**", "maps/**"]
+    context_policy: ["policy/spec-denylist.txt"]
+  code:
+    file: prompts/code-review.md
+    version: 2
+    applies_to: ["src/**", "tests/**", "web/**", "migrations/**"]
+    context_policy: ["policy/protected-paths.yaml", "policy/flags.yaml", "policy/migrations.yaml", "policy/adoption.yaml"]
+  framework:
+    file: prompts/framework-change-review.md
+    version: 4
+    applies_to:
+      - "policy/**"
+      - "prompts/**"
+      - "calibration/**"
+      - "framework/**"
+      - ".github/**"
+      - "CLAUDE.md"
+    # framework reviews receive every other file under policy/ as related policy
+# A PR touching several path groups gets every matching review. Each runs in a fresh context.
+# Paths matching no group get the code review.
+
+gate:
+  check_name: ai-review             # the required check in branch protection; written only by framework-bot
+  approval_check_name: developer-approval   # the second required check: "/approve <head sha>" from developer_login
+  developer_login: pedr-munhoz            # TODO on adoption: the only account whose /override and /defer comments count
+  # The review status fails while any finding with severity "blocking" is neither
+  # fixed (absent from a later run on the new head SHA) nor overridden.
+  # Override: a developer comment "/override <fingerprint> <one-line justification>".
+  # Fingerprint = sha256(rule + file + normalized evidence), computed by CI, not by the model.
+  min_justification_chars: 15
+  # Reviewer-integrity findings (rule G1) cannot be overridden; the content must be removed.
+  non_overridable_rules: [G1]
+
+outage:
+  deferral_threshold_hours: 24      # lowering this value loosens a gate
+  deferral_label: "ai-review-deferred"
+  # Deferral also needs a developer comment "/defer <justification>". The review then re-runs on the
+  # merge commit as soon as the service returns; a blocking finding there is a commit-deterministic failure.
+
+# Spending caps are not enforced by the harness: set them as spend limits at the provider. On claude-cli the
+# cap is the subscription's usage limit; keep paid extra usage turned off. A reached cap makes the review
+# unavailable (outage path), never silently skipped.
+
+limits:
+  # A review request larger than this is not sent: the PR is reported not reviewable ("split the change").
+  # Raising this value loosens a gate.
+  max_input_chars: 400000
+  # Files larger than this are sent as excerpts around their changed lines, marked as excerpts.
+  max_file_chars: 40000
+  excerpt_context_lines: 40
+
+pr_inputs:
+  maps_dir: maps                    # Example Maps, linked from the story body
+  specs_dir: specs                  # .feature files; "# Traceability: #<issue>" links a spec to its story
+  feedback_dir: feedback            # Outcome B records, cited in a PR body as "Feedback-Record: <path>"
+
+calibration:
+  runs_per_case: 3                  # lowering this loosens a gate
+  max_attempts_on_invalid_output: 2 # a response that is not valid review JSON is retried once, then the run is "errored"
+  parallelism: 4

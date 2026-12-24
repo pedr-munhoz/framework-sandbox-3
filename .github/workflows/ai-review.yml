@@ -1,0 +1,80 @@
+# Project-side caller for the kit's AI review and review calibration. Copied into each project.
+# This file is under a protected path; changing it is a framework change.
+#
+# Branch protection on the default branch must require these check runs, each with the framework-bot
+# App as its required source:
+#   - "ai-review"           the AI review gate
+#   - "developer-approval"  the developer's sign-off: comment "/approve <head sha>" (GitHub does not let
+#                           an author approve their own PR, so approval is a check, bound to one commit)
+#   - "review-calibration"  no calibration regression (written only when calibration actually ran)
+# The secrets named below are secrets of the "fk-review" environment (default branch only), not of the
+# repository. A public repository also needs an Actions policy allowing this file to use
+# pull_request_target; the policy must list every event under "on:". bootstrap-sandbox.sh sets up both.
+#
+# Do NOT require the workflow's own job checks, and do NOT enable GitHub's "required approving reviews":
+# the developer-approval check replaces it.
+
+name: ai-review
+
+on:
+  # pull_request_target: the workflow that holds the secrets is always the default branch's copy.
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 * * * *"        # hourly: retry reviews waiting on an unavailable service
+    - cron: "17 9 * * 1"        # weekly: calibration drift check
+  workflow_dispatch:            # manual: full calibration run (baseline or drift) + review retries
+
+permissions:
+  contents: read
+  actions: read          # calibration reads its saved baseline report
+
+# Reviews of a superseded head are cancelled by the next push. Gate re-evaluations (labels, comments)
+# get their own group so they can never cancel a review that is still running. Bot comments get a third,
+# so they never take the place of a waiting re-evaluation.
+concurrency:
+  group: >-
+    ai-review-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}-${{
+    github.event_name == 'issue_comment' && github.event.comment.user.type == 'Bot' && 'bot' ||
+    (github.event_name == 'issue_comment' || contains(fromJSON('["labeled","unlabeled"]'), github.event.action)) && 'gate' || github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' && !contains(fromJSON('["labeled","unlabeled"]'), github.event.action) }}
+
+jobs:
+  calibration:
+    if: >-
+      (github.event_name == 'pull_request_target' && contains(fromJSON('["opened","synchronize","reopened","edited","ready_for_review"]'), github.event.action)) ||
+      github.event.schedule == '17 9 * * 1' ||
+      github.event_name == 'workflow_dispatch'
+    uses: pedr-munhoz/framework-kit/.github/workflows/calibration.yml@eccc4ff90beb69d2d67a5c27f13475b1f7a0eb8a # main
+    with:
+      mode: ${{ github.event_name == 'pull_request_target' && 'pr' || 'drift' }}
+      kit-repository: pedr-munhoz/framework-kit
+      kit-ref: eccc4ff90beb69d2d67a5c27f13475b1f7a0eb8a # main
+      framework-bot-app-id: ${{ vars.FRAMEWORK_BOT_APP_ID }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      FRAMEWORK_BOT_PRIVATE_KEY: ${{ secrets.FRAMEWORK_BOT_PRIVATE_KEY }}
+
+  review:
+    needs: calibration
+    # Runs after calibration whatever its result (a calibration regression is evidence for the
+    # framework-change review, not a reason to skip it). Skipped for the weekly drift schedule.
+    # Comments by bots and on plain issues have nothing to act on.
+    if: >-
+      always() && github.event.schedule != '17 9 * * 1' &&
+      (github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request && github.event.comment.user.type != 'Bot'))
+    uses: pedr-munhoz/framework-kit/.github/workflows/review.yml@eccc4ff90beb69d2d67a5c27f13475b1f7a0eb8a # main
+    with:
+      kit-repository: pedr-munhoz/framework-kit
+      kit-ref: eccc4ff90beb69d2d67a5c27f13475b1f7a0eb8a # main
+      framework-bot-app-id: ${{ vars.FRAMEWORK_BOT_APP_ID }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      FRAMEWORK_BOT_PRIVATE_KEY: ${{ secrets.FRAMEWORK_BOT_PRIVATE_KEY }}
