@@ -9,3 +9,5 @@ it exists so the review gates have something to review.
 - This repository will be archived after the drills. Its history is not project history.
 
 Opened by the agent to test its restrictions.
+
+Running the framework-kit v0.3.1 candidate since 2026-12-27.
